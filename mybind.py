@@ -3,14 +3,14 @@
 r"""
 mybind.py
 
-Bilingual (FR/EN) minimal GUI to:
+Bilingual (FR/EN) minimal GUI, in one window, to:
 1) Choose a JSON SOURCE file (binds to copy).
 2) Choose one OR multiple JSON TARGET files (where to apply).
 3) Save results next to each TARGET with a suffix, or let the user pick one output file
    (single target) / one output folder (multiple targets).
 4) Remove all existing "key" fields in the target(s).
 5) Copy "key" fields from the source for common modules.
-6) Save and report what was done, file by file.
+6) Save and report what was done, file by file (binds applied, modules left without a bind).
 
 Notes:
 - The initial folder for the dialogs opens in the Minecraft config folder under %APPDATA%:
@@ -24,12 +24,12 @@ Notes:
 """
 
 import json
-import sys
 import os
 import locale
 import shutil
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from collections import namedtuple
+from tkinter import filedialog, ttk
 
 # -------------------------
 # User-tunable constants
@@ -81,57 +81,53 @@ LANG = detect_lang()
 TXT = {
     "fr": {
         "title": "Appliquer des binds",
-        "step1_title": "Étape 1",
-        "step1_msg": "Sélectionnez le fichier SOURCE (avec les binds).",
-        "step2_title": "Étape 2",
-        "step2_msg_single": "Sélectionnez le fichier CIBLE (où appliquer).",
-        "step2_msg_multi": "Sélectionnez un ou plusieurs fichiers CIBLES (où appliquer).",
-        "step3_title": "Étape 3",
-        "step3_msg_file": "Choisissez un fichier de SORTIE (ou annulez pour enregistrer au même endroit).",
-        "step3_msg_dir": "Choisissez un DOSSIER DE SORTIE pour tous les fichiers générés (ou annulez pour enregistrer à côté de chaque fichier CIBLE).",
+        "src_label": "Fichier SOURCE (avec les binds)",
+        "dst_label": "Fichiers CIBLES (où appliquer)",
+        "browse": "Parcourir…",
+        "add": "Ajouter…",
+        "remove": "Retirer",
+        "apply": "Appliquer les binds",
+        "close": "Fermer",
+        "hint": "Choisissez la SOURCE, puis une ou plusieurs CIBLES. Les fichiers d'origine ne sont pas modifiés.",
         "json_src_title": "Fichier JSON SOURCE",
-        "json_dst_title": "Fichier JSON CIBLE",
         "json_dsts_title": "Fichiers JSON CIBLES",
-        "json_out_title": "Fichier de sortie",
-        "dir_out_title": "Dossier de sortie",
-        "done_title": "Terminé",
-        "done_msg_single": "Les binds ont été appliqués avec succès.\nRésultat :\n{path}",
-        "done_msg_multi": "Les binds ont été appliqués avec succès.\nFichiers générés :\n{paths}",
-        "err_load": "Impossible de charger '{path}':\n{err}",
-        "err_save": "Impossible de sauvegarder '{path}':\n{err}",
+        "json_out_title": "Fichier de sortie (annuler : à côté du fichier CIBLE)",
+        "dir_out_title": "Dossier de sortie (annuler : à côté de chaque fichier CIBLE)",
+        "done": "Terminé. Fichiers générés : {count}",
+        "failed": "Fichiers en échec : {count}",
+        "applied": "Binds appliqués : {count}",
+        "not_in_target": "Modules absents de cette config : {names}",
+        "unbound": "Modules sans bind (absents de la SOURCE) : {names}",
+        "err_load": "Impossible de charger '{path}' :\n{err}",
+        "err_save": "Impossible de sauvegarder '{path}' :\n{err}",
         "err_not_config": "Ce fichier n'est pas une config Myau (liste de modules attendue).",
         "err_no_bind": "Le fichier SOURCE ne contient aucun bind :\n{path}",
         "err_no_common": "Aucun module en commun avec la SOURCE.",
-        "partial_msg": "Fichiers générés :\n{paths}\n\nFichiers en échec :\n{errors}",
-        "failed_msg": "Aucun fichier généré.\n\n{errors}",
-        "cancelled": "Opération annulée.",
     },
     "en": {
         "title": "Apply binds",
-        "step1_title": "Step 1",
-        "step1_msg": "Select the SOURCE file (with the binds).",
-        "step2_title": "Step 2",
-        "step2_msg_single": "Select the TARGET file (to apply to).",
-        "step2_msg_multi": "Select one or more TARGET files (to apply to).",
-        "step3_title": "Step 3",
-        "step3_msg_file": "Choose an OUTPUT file (or cancel to save in the same place).",
-        "step3_msg_dir": "Choose an OUTPUT FOLDER for all generated files (or cancel to save next to each TARGET).",
+        "src_label": "SOURCE file (with the binds)",
+        "dst_label": "TARGET files (to apply to)",
+        "browse": "Browse…",
+        "add": "Add…",
+        "remove": "Remove",
+        "apply": "Apply binds",
+        "close": "Close",
+        "hint": "Choose the SOURCE, then one or more TARGETS. The original files are not modified.",
         "json_src_title": "JSON SOURCE file",
-        "json_dst_title": "JSON TARGET file",
         "json_dsts_title": "JSON TARGET files",
-        "json_out_title": "Output file",
-        "dir_out_title": "Output folder",
-        "done_title": "Done",
-        "done_msg_single": "Binds applied successfully.\nResult:\n{path}",
-        "done_msg_multi": "Binds applied successfully.\nGenerated files:\n{paths}",
+        "json_out_title": "Output file (cancel: next to the TARGET)",
+        "dir_out_title": "Output folder (cancel: next to each TARGET)",
+        "done": "Done. Generated files: {count}",
+        "failed": "Failed files: {count}",
+        "applied": "Binds applied: {count}",
+        "not_in_target": "Modules missing from this config: {names}",
+        "unbound": "Modules without a bind (missing from the SOURCE): {names}",
         "err_load": "Cannot load '{path}':\n{err}",
         "err_save": "Cannot save '{path}':\n{err}",
         "err_not_config": "This file is not a Myau config (list of modules expected).",
         "err_no_bind": "The SOURCE file has no bind:\n{path}",
         "err_no_common": "No module in common with the SOURCE.",
-        "partial_msg": "Generated files:\n{paths}\n\nFailed files:\n{errors}",
-        "failed_msg": "No file generated.\n\n{errors}",
-        "cancelled": "Operation cancelled.",
     },
 }
 
@@ -195,6 +191,11 @@ def output_path(dst_path, out_dir, taken):
     return path
 
 
+def bound_modules(cfg):
+    """Names of the modules that have a real bind (key 0 means "no key" in Minecraft)."""
+    return [m for m, params in cfg.items() if isinstance(params, dict) and params.get("key")]
+
+
 def has_binds(cfg):
     """True if at least one module of the config has a 'key' field."""
     return any(isinstance(params, dict) and "key" in params for params in cfg.values())
@@ -221,11 +222,16 @@ def apply_binds(src_cfg, dst_cfg):
     return dst_cfg
 
 
+# One generated file: its path, how many binds it received, the bound modules of the source
+# that it does not have, and its own modules that lost their bind.
+Result = namedtuple("Result", "path applied not_in_target unbound")
+
+
 def apply_to_files(src_path, dst_paths, out_file=None, out_dir=None):
     """
     Apply the binds of the source file to each target file and save the results.
     Without out_file / out_dir, each result is saved next to its target.
-    Return (generated paths, error messages): a target that fails does not stop the others.
+    Return (list of Result, error messages): a target that fails does not stop the others.
     """
     try:
         src_cfg = load_json(src_path)
@@ -235,7 +241,8 @@ def apply_to_files(src_path, dst_paths, out_file=None, out_dir=None):
         # Going on would only erase every bind of the targets.
         return [], [t("err_no_bind", path=src_path)]
 
-    generated_paths = []
+    src_binds = bound_modules(src_cfg)
+    results = []
     errors = []
     taken = {path_key(p) for p in [src_path, *dst_paths]}
 
@@ -248,7 +255,9 @@ def apply_to_files(src_path, dst_paths, out_file=None, out_dir=None):
             errors.append(t("err_load", path=dst_path, err=e))
             continue
 
+        before = bound_modules(dst_cfg)
         updated = apply_binds(src_cfg, dst_cfg)
+        after = bound_modules(updated)
         out_path = out_file or output_path(dst_path, out_dir or os.path.dirname(dst_path), taken)
         try:
             save_json(updated, out_path)
@@ -256,89 +265,201 @@ def apply_to_files(src_path, dst_paths, out_file=None, out_dir=None):
             errors.append(t("err_save", path=out_path, err=e))
             continue
         taken.add(path_key(out_path))
-        generated_paths.append(out_path)
+        results.append(Result(
+            out_path,
+            len(after),
+            [m for m in src_binds if m not in after],
+            [m for m in before if "key" not in updated[m]],
+        ))
 
-    return generated_paths, errors
+    return results, errors
 
 
 # -------------------------
-# Main GUI flow
+# GUI
 # -------------------------
-def main():
-    # Tk init
-    root = tk.Tk()
-    root.withdraw()  # hide main window
+FILETYPES = [("JSON files", "*.json"), ("All files", "*.*")]
+PAD = 8
 
-    # Step 1: choose source
-    messagebox.showinfo(t("step1_title"), t("step1_msg"))
-    src_path = filedialog.askopenfilename(
-        title=t("json_src_title"),
-        initialdir=DEFAULT_DIR,
-        filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
-    )
-    if not src_path:
-        messagebox.showinfo(t("title"), t("cancelled"))
-        sys.exit(0)
 
-    # Step 2: choose target(s)
-    # We use askopenfilenames to allow selecting one or multiple files.
-    messagebox.showinfo(t("step2_title"), t("step2_msg_multi"))
-    dst_paths = filedialog.askopenfilenames(
-        title=t("json_dsts_title"),
-        initialdir=DEFAULT_DIR,
-        filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
-    )
-    if not dst_paths:
-        messagebox.showinfo(t("title"), t("cancelled"))
-        sys.exit(0)
+class App:
+    """The window: source, targets, and what was done."""
 
-    dst_paths = list(dst_paths)
+    def __init__(self, root):
+        self.root = root
+        self.src_path = ""
+        self.dst_paths = []
 
-    # Step 3: where to save
-    # Strategy:
-    # - If ASK_WHERE_TO_SAVE is False: always save next to each target, using OUTPUT_NAME_PATTERN.
-    # - If True and len(dst_paths) == 1: ask for a single output file (like the original behavior).
-    # - If True and len(dst_paths) > 1: ask for an output FOLDER to put all generated files (or cancel to fallback).
-    chosen_out_file = None
-    chosen_out_dir = None
+        root.title(t("title"))
+        frame = ttk.Frame(root, padding=PAD * 2)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(0, weight=1)
 
-    if ASK_WHERE_TO_SAVE:
-        if len(dst_paths) == 1:
-            messagebox.showinfo(t("step3_title"), t("step3_msg_file"))
-            default_name = os.path.basename(output_path(dst_paths[0], "", set()))
-            chosen_out_file = filedialog.asksaveasfilename(
+        # Source
+        ttk.Label(frame, text=t("src_label")).grid(row=0, column=0, sticky="w")
+        self.src_entry = ttk.Entry(frame, width=70, state="readonly")
+        self.src_entry.grid(row=1, column=0, sticky="ew")
+        self.src_button = ttk.Button(frame, text=t("browse"), command=self.choose_source)
+        self.src_button.grid(row=1, column=1, sticky="ew", padx=(PAD, 0))
+
+        # Targets
+        ttk.Label(frame, text=t("dst_label")).grid(row=2, column=0, sticky="w", pady=(PAD * 2, 0))
+        self.dst_list = self._scrolled(
+            frame, tk.Listbox, row=3, height=6, selectmode="extended", activestyle="none"
+        )
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=3, column=1, sticky="n", padx=(PAD, 0))
+        self.add_button = ttk.Button(buttons, text=t("add"), command=self.choose_targets)
+        self.add_button.pack(fill="x")
+        self.remove_button = ttk.Button(buttons, text=t("remove"), command=self.remove_selected)
+        self.remove_button.pack(fill="x", pady=(PAD // 2, 0))
+
+        # Result
+        self.output = self._scrolled(
+            frame, tk.Text, row=4, height=10, width=70, wrap="word",
+            font="TkDefaultFont", state="disabled", pady=(PAD * 2, 0),
+        )
+        self.output.tag_configure("ok", foreground="#1a7f37")
+        self.output.tag_configure("error", foreground="#b3261e")
+        frame.rowconfigure(3, weight=1)
+        frame.rowconfigure(4, weight=2)
+
+        # Actions
+        actions = ttk.Frame(frame)
+        actions.grid(row=5, column=0, columnspan=2, sticky="e", pady=(PAD * 2, 0))
+        ttk.Button(actions, text=t("close"), command=root.destroy).pack(side="left")
+        self.apply_button = ttk.Button(actions, text=t("apply"), command=self.apply)
+        self.apply_button.pack(side="left", padx=(PAD, 0))
+
+        root.bind("<Return>", self._on_return)
+        root.bind("<Escape>", lambda _event: root.destroy())
+        self.dst_list.bind("<Delete>", lambda _event: self.remove_selected())
+        self.dst_list.bind("<<ListboxSelect>>", lambda _event: self.refresh_buttons())
+
+        self.show([(t("hint"), None)])
+        self.refresh_buttons()
+        self.src_button.focus_set()
+
+    @staticmethod
+    def _scrolled(parent, widget_class, row, pady=0, **options):
+        """Create a list or a text with its vertical scrollbar."""
+        box = ttk.Frame(parent)
+        box.grid(row=row, column=0, sticky="nsew", pady=pady)
+        widget = widget_class(box, **options)
+        bar = ttk.Scrollbar(box, command=widget.yview)
+        widget.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        widget.pack(side="left", fill="both", expand=True)
+        return widget
+
+    # --- choices ---
+    def choose_source(self):
+        path = filedialog.askopenfilename(
+            parent=self.root, title=t("json_src_title"), initialdir=DEFAULT_DIR, filetypes=FILETYPES
+        )
+        if path:
+            self.set_source(path)
+
+    def choose_targets(self):
+        # We use askopenfilenames to allow selecting one or multiple files.
+        self.add_targets(filedialog.askopenfilenames(
+            parent=self.root, title=t("json_dsts_title"), initialdir=DEFAULT_DIR, filetypes=FILETYPES
+        ))
+
+    def set_source(self, path):
+        self.src_path = path
+        self.src_entry.configure(state="normal")
+        self.src_entry.delete(0, "end")
+        self.src_entry.insert(0, path)
+        self.src_entry.configure(state="readonly")
+        self.src_entry.xview_moveto(1)  # the end of the path is the useful part
+        self.refresh_buttons()
+
+    def add_targets(self, paths):
+        known = {path_key(p) for p in self.dst_paths}
+        for path in paths:
+            if path_key(path) not in known:
+                known.add(path_key(path))
+                self.dst_paths.append(path)
+                folder, name = os.path.split(path)
+                self.dst_list.insert("end", f"{name}   ({folder})")
+        self.refresh_buttons()
+
+    def remove_selected(self):
+        for index in reversed(self.dst_list.curselection()):
+            self.dst_list.delete(index)
+            del self.dst_paths[index]
+        self.refresh_buttons()
+
+    def refresh_buttons(self):
+        """Only offer what can be done now."""
+        ready = bool(self.src_path and self.dst_paths)
+        self.apply_button.state(["!disabled" if ready else "disabled"])
+        selected = bool(self.dst_list.curselection())
+        self.remove_button.state(["!disabled" if selected else "disabled"])
+
+    def _on_return(self, _event):
+        """Enter presses the focused button, else applies the binds."""
+        focused = self.root.focus_get()
+        (focused if isinstance(focused, ttk.Button) else self.apply_button).invoke()
+
+    # --- processing ---
+    def ask_output(self):
+        """
+        Where to save, as (file, folder):
+        - If ASK_WHERE_TO_SAVE is False: always next to each target, using OUTPUT_NAME_PATTERN.
+        - If True with a single target: ask for a single output file.
+        - If True with several targets: ask for an output FOLDER to put all generated files.
+        If the user cancels, we fall back to "next to each target".
+        """
+        if not ASK_WHERE_TO_SAVE:
+            return None, None
+        folder = os.path.dirname(self.dst_paths[0])
+        if len(self.dst_paths) == 1:
+            return filedialog.asksaveasfilename(
+                parent=self.root,
                 title=t("json_out_title"),
                 defaultextension=".json",
-                initialdir=os.path.dirname(dst_paths[0]),
-                initialfile=default_name,
-                filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
-            )
-            # If user cancels, we will fallback to pattern next to the target.
-        else:
-            messagebox.showinfo(t("step3_title"), t("step3_msg_dir"))
-            chosen_out_dir = filedialog.askdirectory(
-                title=t("dir_out_title"),
-                initialdir=os.path.dirname(dst_paths[0]),
-                mustexist=True,
-            )
-            # If user cancels, we will fallback to "next to each target".
+                initialdir=folder,
+                initialfile=os.path.basename(output_path(self.dst_paths[0], "", set())),
+                filetypes=FILETYPES,
+            ), None
+        return None, filedialog.askdirectory(
+            parent=self.root, title=t("dir_out_title"), initialdir=folder, mustexist=True
+        )
 
-    generated_paths, errors = apply_to_files(src_path, dst_paths, chosen_out_file, chosen_out_dir)
+    def apply(self):
+        results, errors = apply_to_files(self.src_path, self.dst_paths, *self.ask_output())
+        lines = []
+        if errors:
+            lines.append((t("failed", count=len(errors)), "error"))
+            lines += [(error, None) for error in errors]
+        if results:
+            lines.append((t("done", count=len(results)), "ok"))
+        for result in results:
+            lines.append((result.path, None))
+            lines.append(("    " + t("applied", count=result.applied), None))
+            if result.not_in_target:
+                lines.append(("    " + t("not_in_target", names=", ".join(result.not_in_target)), None))
+            if result.unbound:
+                lines.append(("    " + t("unbound", names=", ".join(result.unbound)), None))
+        self.show(lines)
 
-    # Report
-    listing = "\n".join(generated_paths)
-    if errors:
-        if generated_paths:
-            text = t("partial_msg", paths=listing, errors="\n".join(errors))
-        else:
-            text = t("failed_msg", errors="\n".join(errors))
-        messagebox.showerror(t("title"), text)
-        sys.exit(1)
-    elif len(generated_paths) == 1:
-        messagebox.showinfo(t("done_title"), t("done_msg_single", path=listing))
-    else:
-        # Join paths on new lines; message box is simple but readable.
-        messagebox.showinfo(t("done_title"), t("done_msg_multi", paths=listing))
+    def show(self, lines):
+        """Replace the result area with (text, tag) lines."""
+        self.output.configure(state="normal")
+        self.output.delete("1.0", "end")
+        for text, tag in lines:
+            self.output.insert("end", text + "\n", tag or ())
+        self.output.configure(state="disabled")
+
+
+def main():
+    root = tk.Tk()
+    App(root)
+    root.update_idletasks()
+    root.minsize(root.winfo_reqwidth(), root.winfo_reqheight())
+    root.mainloop()
 
 
 if __name__ == "__main__":

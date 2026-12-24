@@ -3,6 +3,7 @@
 import json
 import os
 import tempfile
+import tkinter as tk
 import unittest
 from unittest import mock
 
@@ -45,7 +46,9 @@ class ApplyBindsTest(unittest.TestCase):
         self.assertEqual(result, {"version": 2})
 
 
-class FilesTest(unittest.TestCase):
+class FolderTestCase(unittest.TestCase):
+    """A temporary folder with a few helpers."""
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -64,9 +67,16 @@ class FilesTest(unittest.TestCase):
         with open(self.path(name), encoding="utf-8") as f:
             return json.load(f)
 
+
+class FilesTest(FolderTestCase):
+    def apply(self, src, dsts, **options):
+        """apply_to_files, with only the paths of the results."""
+        results, errors = mybind.apply_to_files(src, dsts, **options)
+        return [r.path for r in results], errors
+
     def test_saved_next_to_the_target_and_originals_untouched(self):
         src, dst = self.write("src.json", SOURCE), self.write("dst.json", TARGET)
-        paths, errors = mybind.apply_to_files(src, [dst])
+        paths, errors = self.apply(src, [dst])
         self.assertEqual((paths, errors), ([self.path("dst_mybind.json")], []))
         self.assertEqual(self.read("dst_mybind.json")["KillAura"]["key"], 19)
         self.assertEqual(self.read("dst_mybind.json")["KillAura"]["mode"], "§cSwitch é")
@@ -75,14 +85,14 @@ class FilesTest(unittest.TestCase):
 
     def test_source_that_has_the_output_name_is_not_overwritten(self):
         src, dst = self.write("dst_mybind.json", SOURCE), self.write("dst.json", TARGET)
-        paths, _ = mybind.apply_to_files(src, [dst])
+        paths, _ = self.apply(src, [dst])
         self.assertEqual(paths, [self.path("dst_mybind_2.json")])
         self.assertEqual(self.read("dst_mybind.json"), SOURCE)
 
     def test_target_that_has_the_output_name_is_not_overwritten(self):
         src = self.write("src.json", SOURCE)
         dsts = [self.write("a.json", TARGET), self.write("a_mybind.json", {"KillAura": {"range": 9}})]
-        paths, _ = mybind.apply_to_files(src, dsts)
+        paths, _ = self.apply(src, dsts)
         self.assertEqual(paths, [self.path("a_mybind_2.json"), self.path("a_mybind_mybind.json")])
         self.assertEqual(self.read("a_mybind.json"), {"KillAura": {"range": 9}})
         self.assertEqual(self.read("a_mybind_mybind.json"), {"KillAura": {"range": 9, "key": 19}})
@@ -92,22 +102,22 @@ class FilesTest(unittest.TestCase):
         for folder in ("one", "two", "out"):
             os.mkdir(self.path(folder))
         dsts = [self.write(os.path.join(d, "a.json"), TARGET) for d in ("one", "two")]
-        paths, _ = mybind.apply_to_files(src, dsts, out_dir=self.path("out"))
+        paths, _ = self.apply(src, dsts, out_dir=self.path("out"))
         self.assertEqual([os.path.basename(p) for p in paths], ["a_mybind.json", "a_mybind_2.json"])
 
     def test_chosen_output_file(self):
         src, dst = self.write("src.json", SOURCE), self.write("dst.json", TARGET)
-        paths, _ = mybind.apply_to_files(src, [dst], out_file=self.path("mine.json"))
+        paths, _ = self.apply(src, [dst], out_file=self.path("mine.json"))
         self.assertEqual(paths, [self.path("mine.json")])
         self.assertEqual(self.read("mine.json")["Scaffold"]["key"], 47)
 
     def test_older_output_is_kept_as_bak(self):
         src, dst = self.write("src.json", SOURCE), self.write("dst.json", TARGET)
         self.write("dst_mybind.json", {"old": {}})
-        mybind.apply_to_files(src, [dst])
+        self.apply(src, [dst])
         self.assertEqual(self.read("dst_mybind.json.bak"), {"old": {}})
         # Same content a second time: the copy of the older file stays.
-        mybind.apply_to_files(src, [dst])
+        self.apply(src, [dst])
         self.assertEqual(self.read("dst_mybind.json.bak"), {"old": {}})
 
     def test_failed_write_leaves_the_older_output(self):
@@ -120,7 +130,7 @@ class FilesTest(unittest.TestCase):
 
     def test_bom_is_accepted(self):
         src = self.write("src.json", b"\xef\xbb\xbf" + json.dumps(SOURCE).encode("utf-8"))
-        paths, errors = mybind.apply_to_files(src, [self.write("dst.json", TARGET)])
+        paths, errors = self.apply(src, [self.write("dst.json", TARGET)])
         self.assertEqual((len(paths), errors), (1, []))
 
     def test_unusable_source_changes_nothing(self):
@@ -134,7 +144,7 @@ class FilesTest(unittest.TestCase):
         before = sorted(os.listdir(self.folder))
         for src in sources:
             with self.subTest(src=os.path.basename(src)):
-                paths, errors = mybind.apply_to_files(src, [dst])
+                paths, errors = self.apply(src, [dst])
                 self.assertEqual((paths, len(errors)), ([], 1))
         self.assertEqual(sorted(os.listdir(self.folder)), before)
 
@@ -146,9 +156,89 @@ class FilesTest(unittest.TestCase):
             self.write("binary.json", b"\xff\xfe\x00"),
             self.write("dst.json", TARGET),
         ]
-        paths, errors = mybind.apply_to_files(src, dsts)
+        paths, errors = self.apply(src, dsts)
         self.assertEqual(paths, [self.path("dst_mybind.json")])
         self.assertEqual(len(errors), 3)
+
+
+    def test_report_of_what_was_done(self):
+        source = dict(SOURCE, Blink={"key": 48}, Speed={"toggled": True})
+        src, dst = self.write("src.json", source), self.write("dst.json", TARGET)
+        (result,), _ = mybind.apply_to_files(src, [dst])
+        self.assertEqual(result.applied, 2)
+        self.assertEqual(result.not_in_target, ["Blink"])  # not Fly: its key is 0, no bind
+        self.assertEqual(result.unbound, ["Speed"])
+
+
+class WindowTest(FolderTestCase):
+    """The real window, with only the file dialogs replaced."""
+
+    def setUp(self):
+        super().setUp()
+        try:
+            root = tk.Tk()
+        except tk.TclError as e:
+            self.skipTest(f"no display: {e}")
+        self.addCleanup(root.destroy)
+        self.app = mybind.App(root)
+        self.src = self.write("src.json", SOURCE)
+        self.dst = self.write("dst.json", TARGET)
+
+    def choose(self, src, dsts):
+        with mock.patch("mybind.filedialog.askopenfilename", return_value=src):
+            self.app.src_button.invoke()
+        with mock.patch("mybind.filedialog.askopenfilenames", return_value=dsts):
+            self.app.add_button.invoke()
+
+    def output(self):
+        return self.app.output.get("1.0", "end")
+
+    def test_choose_then_apply(self):
+        self.assertTrue(self.app.apply_button.instate(["disabled"]))
+        self.choose(self.src, (self.dst,))
+        self.assertTrue(self.app.apply_button.instate(["!disabled"]))
+        self.app.apply_button.invoke()
+        self.assertEqual(self.read("dst_mybind.json")["KillAura"]["key"], 19)
+        self.assertIn(self.path("dst_mybind.json"), self.output())
+        self.assertIn("Speed", self.output())
+
+    def test_cancelled_dialogs_change_nothing(self):
+        self.choose(self.src, (self.dst,))
+        self.choose("", "")
+        self.assertEqual((self.app.src_path, self.app.dst_paths), (self.src, [self.dst]))
+
+    def test_same_target_added_once_and_removed(self):
+        self.choose(self.src, (self.dst, self.src))
+        self.choose(self.src, (self.dst,))
+        self.assertEqual(self.app.dst_list.size(), 2)
+        self.app.dst_list.selection_set(0)
+        self.app.remove_selected()
+        self.assertEqual(self.app.dst_paths, [self.src])
+        self.app.dst_list.selection_set(0)
+        self.app.remove_selected()
+        self.assertTrue(self.app.apply_button.instate(["disabled"]))
+
+    def test_errors_are_shown(self):
+        self.choose(self.src, (self.write("broken.json", b"{"), self.dst))
+        self.app.apply_button.invoke()
+        self.assertIn("broken.json", self.output())
+        self.assertIn(self.path("dst_mybind.json"), self.output())
+
+    def test_ask_where_to_save(self):
+        self.choose(self.src, (self.dst,))
+        with mock.patch("mybind.ASK_WHERE_TO_SAVE", True):
+            with mock.patch("mybind.filedialog.asksaveasfilename", return_value=self.path("mine.json")):
+                self.app.apply_button.invoke()
+            self.assertTrue(os.path.exists(self.path("mine.json")))
+            # Cancelled: next to the target, as before.
+            with mock.patch("mybind.filedialog.asksaveasfilename", return_value=""):
+                self.app.apply_button.invoke()
+            self.assertTrue(os.path.exists(self.path("dst_mybind.json")))
+            os.mkdir(self.path("out"))
+            self.choose(self.src, (self.write("b.json", TARGET),))
+            with mock.patch("mybind.filedialog.askdirectory", return_value=self.path("out")):
+                self.app.apply_button.invoke()
+        self.assertEqual(sorted(os.listdir(self.path("out"))), ["b_mybind.json", "dst_mybind.json"])
 
 
 class TextsTest(unittest.TestCase):
