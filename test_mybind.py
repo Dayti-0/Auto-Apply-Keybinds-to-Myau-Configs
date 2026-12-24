@@ -53,6 +53,10 @@ class FolderTestCase(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = folder.name
+        # Never touch the real settings of the user.
+        settings = mock.patch("mybind.settings_path", return_value=self.path("mybind/settings.json"))
+        settings.start()
+        self.addCleanup(settings.stop)
 
     def path(self, name):
         return os.path.join(self.folder, name)
@@ -170,6 +174,27 @@ class FilesTest(FolderTestCase):
         self.assertEqual(result.unbound, ["Speed"])
 
 
+class LastSourceTest(FolderTestCase):
+    def test_remembered(self):
+        self.assertEqual(mybind.load_last_source(), "")
+        src = self.write("é.json", SOURCE)
+        mybind.save_last_source(src)
+        self.assertEqual(mybind.load_last_source(), src)
+        os.remove(src)
+        self.assertEqual(mybind.load_last_source(), "")
+
+    def test_unreadable_settings_are_ignored(self):
+        os.mkdir(self.path("mybind"))
+        for content in (b"{", b"[]", b'{"source": 3}', b"{}"):
+            self.write("mybind/settings.json", content)
+            self.assertEqual(mybind.load_last_source(), "")
+
+    def test_a_failed_save_is_ignored(self):
+        self.write("mybind", b"")  # a file where the folder should be
+        mybind.save_last_source(self.path("src.json"))
+        self.assertEqual(mybind.load_last_source(), "")
+
+
 class WindowTest(FolderTestCase):
     """The real window, with only the file dialogs replaced."""
 
@@ -201,6 +226,21 @@ class WindowTest(FolderTestCase):
         self.assertEqual(self.read("dst_mybind.json")["KillAura"]["key"], 19)
         self.assertIn(self.path("dst_mybind.json"), self.output())
         self.assertIn("Speed", self.output())
+
+    def test_source_remembered_only_when_it_worked(self):
+        self.choose(self.write("broken.json", b"{"), (self.dst,))
+        self.app.apply_button.invoke()
+        self.assertEqual(mybind.load_last_source(), "")
+        self.choose(self.src, ())
+        self.app.apply_button.invoke()
+        self.assertEqual(mybind.load_last_source(), self.src)
+
+    def test_start_with_a_known_source_and_dropped_targets(self):
+        window = tk.Toplevel(self.app.root)
+        app = mybind.App(window, self.src, [self.dst])
+        self.assertTrue(app.apply_button.instate(["!disabled"]))
+        app.apply_button.invoke()
+        self.assertTrue(os.path.exists(self.path("dst_mybind.json")))
 
     def test_cancelled_dialogs_change_nothing(self):
         self.choose(self.src, (self.dst,))

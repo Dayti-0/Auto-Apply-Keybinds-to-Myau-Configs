@@ -16,6 +16,9 @@ Notes:
 - The initial folder for the dialogs opens in the Minecraft config folder under %APPDATA%:
   %APPDATA%\.minecraft\config\Myau
   If that exact folder is missing, we fall back to %APPDATA%\.minecraft\config, else the user home.
+- The last SOURCE that worked is filled in at the next start.
+- Files given on the command line (or dropped on the script in Windows) are the TARGETS:
+  python mybind.py config1.json config2.json
 - Language (FR/EN) is auto-detected from the OS locale.
 - You can force behavior with the constants just below.
 - The SOURCE and TARGET files are not modified (unless you pick one yourself as the output
@@ -27,6 +30,7 @@ import json
 import os
 import locale
 import shutil
+import sys
 import tkinter as tk
 from collections import namedtuple
 from tkinter import filedialog, ttk
@@ -276,6 +280,34 @@ def apply_to_files(src_path, dst_paths, out_file=None, out_dir=None):
 
 
 # -------------------------
+# Last source used
+# -------------------------
+def settings_path():
+    """%APPDATA%\\mybind\\settings.json on Windows, ~/.config/mybind/settings.json elsewhere."""
+    folder = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(folder, "mybind", "settings.json")
+
+
+def load_last_source():
+    """Path of the last source used, or "" if there is none or if it no longer exists."""
+    try:
+        path = load_json(settings_path()).get("source")
+    except (OSError, ValueError):
+        return ""
+    return path if isinstance(path, str) and os.path.isfile(path) else ""
+
+
+def save_last_source(path):
+    """Remember the source for the next start. Only a convenience: a failure is ignored."""
+    try:
+        os.makedirs(os.path.dirname(settings_path()), exist_ok=True)
+        with open(settings_path(), "w", encoding="utf-8") as f:
+            json.dump({"source": os.path.abspath(path)}, f, ensure_ascii=False)
+    except (OSError, ValueError):
+        pass
+
+
+# -------------------------
 # GUI
 # -------------------------
 FILETYPES = [("JSON files", "*.json"), ("All files", "*.*")]
@@ -285,7 +317,7 @@ PAD = 8
 class App:
     """The window: source, targets, and what was done."""
 
-    def __init__(self, root):
+    def __init__(self, root, src_path="", dst_paths=()):
         self.root = root
         self.src_path = ""
         self.dst_paths = []
@@ -337,8 +369,11 @@ class App:
         self.dst_list.bind("<<ListboxSelect>>", lambda _event: self.refresh_buttons())
 
         self.show([(t("hint"), None)])
-        self.refresh_buttons()
-        self.src_button.focus_set()
+        self.set_source(src_path)
+        self.add_targets(dst_paths)
+        (self.add_button if src_path else self.src_button).focus_set()
+        if src_path and dst_paths:
+            self.apply_button.focus_set()
 
     @staticmethod
     def _scrolled(parent, widget_class, row, pady=0, **options):
@@ -430,6 +465,8 @@ class App:
 
     def apply(self):
         results, errors = apply_to_files(self.src_path, self.dst_paths, *self.ask_output())
+        if results:
+            save_last_source(self.src_path)
         lines = []
         if errors:
             lines.append((t("failed", count=len(errors)), "error"))
@@ -456,7 +493,7 @@ class App:
 
 def main():
     root = tk.Tk()
-    App(root)
+    App(root, load_last_source(), [os.path.abspath(path) for path in sys.argv[1:]])
     root.update_idletasks()
     root.minsize(root.winfo_reqwidth(), root.winfo_reqheight())
     root.mainloop()
