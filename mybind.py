@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-apply_binds_gui_i18n_multi.py
+r"""
+mybind.py
 
 Bilingual (FR/EN) minimal GUI to:
 1) Choose a JSON SOURCE file (binds to copy).
@@ -10,7 +10,7 @@ Bilingual (FR/EN) minimal GUI to:
    (single target) / one output folder (multiple targets).
 4) Remove all existing "key" fields in the target(s).
 5) Copy "key" fields from the source for common modules.
-6) Save and report success (list of outputs if multiple).
+6) Save and report what was done, file by file.
 
 Notes:
 - The initial folder for the dialogs opens in the Minecraft config folder under %APPDATA%:
@@ -18,12 +18,16 @@ Notes:
   If that exact folder is missing, we fall back to %APPDATA%\.minecraft\config, else the user home.
 - Language (FR/EN) is auto-detected from the OS locale.
 - You can force behavior with the constants just below.
+- The SOURCE and TARGET files are not modified (unless you pick one yourself as the output
+  file with ASK_WHERE_TO_SAVE). If the output file already exists with other content,
+  the old one is kept as <name>.bak.
 """
 
 import json
 import sys
 import os
 import locale
+import shutil
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
@@ -95,6 +99,11 @@ TXT = {
         "done_msg_multi": "Les binds ont été appliqués avec succès.\nFichiers générés :\n{paths}",
         "err_load": "Impossible de charger '{path}':\n{err}",
         "err_save": "Impossible de sauvegarder '{path}':\n{err}",
+        "err_not_config": "Ce fichier n'est pas une config Myau (liste de modules attendue).",
+        "err_no_bind": "Le fichier SOURCE ne contient aucun bind : rien n'a été modifié.\n{path}",
+        "err_no_common": "Aucun module en commun avec la SOURCE.",
+        "partial_msg": "Fichiers générés :\n{paths}\n\nFichiers en échec :\n{errors}",
+        "failed_msg": "Aucun fichier généré.\n\n{errors}",
         "cancelled": "Opération annulée.",
     },
     "en": {
@@ -117,6 +126,11 @@ TXT = {
         "done_msg_multi": "Binds applied successfully.\nGenerated files:\n{paths}",
         "err_load": "Cannot load '{path}':\n{err}",
         "err_save": "Cannot save '{path}':\n{err}",
+        "err_not_config": "This file is not a Myau config (list of modules expected).",
+        "err_no_bind": "The SOURCE file has no bind: nothing was changed.\n{path}",
+        "err_no_common": "No module in common with the SOURCE.",
+        "partial_msg": "Generated files:\n{paths}\n\nFailed files:\n{errors}",
+        "failed_msg": "No file generated.\n\n{errors}",
         "cancelled": "Operation cancelled.",
     },
 }
@@ -131,23 +145,59 @@ def t(key, **kwargs):
 # Core JSON helpers
 # -------------------------
 def load_json(path):
-    """Load a JSON file and return the Python object. Show a GUI error on failure."""
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        messagebox.showerror(t("title"), t("err_load", path=path, err=e))
-        sys.exit(1)
+    """Load a Myau config. Raise OSError or ValueError if it cannot be used."""
+    # utf-8-sig: also accepts the BOM that some Windows editors add at the start of the file.
+    with open(path, "r", encoding="utf-8-sig") as f:
+        cfg = json.load(f)
+    if not isinstance(cfg, dict):
+        raise ValueError(t("err_not_config"))
+    return cfg
 
 
 def save_json(obj, path):
-    """Save the Python object as JSON to the given file. Show a GUI error on failure."""
+    """
+    Save the Python object as JSON to the given file, in one go: if anything fails,
+    a file already there is left as it was. An older file with other content is kept as .bak.
+    """
+    data = json.dumps(obj, indent=2, ensure_ascii=False).encode("utf-8")
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            if f.read() == data:
+                return
+        shutil.copy2(path, path + ".bak")
+
+    tmp_path = path + ".tmp"
     try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(obj, f, indent=2, ensure_ascii=False)
-    except Exception as e:
-        messagebox.showerror(t("title"), t("err_save", path=path, err=e))
-        sys.exit(1)
+        with open(tmp_path, "wb") as f:
+            f.write(data)
+        os.replace(tmp_path, path)
+    except OSError:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
+def path_key(path):
+    """Comparable form of a path (case and separators do not matter on Windows)."""
+    return os.path.normcase(os.path.abspath(path))
+
+
+def output_path(dst_path, out_dir, taken):
+    """
+    Output path for a target, following OUTPUT_NAME_PATTERN. Never one of the `taken` paths
+    (source, targets, files already generated): a number is added instead.
+    """
+    base = os.path.splitext(os.path.basename(dst_path))[0]
+    root, ext = os.path.splitext(os.path.join(out_dir, OUTPUT_NAME_PATTERN.format(base=base)))
+    path, number = root + ext, 2
+    while path_key(path) in taken:
+        path, number = f"{root}_{number}{ext}", number + 1
+    return path
+
+
+def has_binds(cfg):
+    """True if at least one module of the config has a 'key' field."""
+    return any(isinstance(params, dict) and "key" in params for params in cfg.values())
 
 
 def apply_binds(src_cfg, dst_cfg):
@@ -156,15 +206,16 @@ def apply_binds(src_cfg, dst_cfg):
     for modules present in both.
     """
     # 1) remove
-    for module, params in list(dst_cfg.items()):
+    for params in dst_cfg.values():
         if isinstance(params, dict):
             params.pop("key", None)
 
     # 2) copy
     for module, src_params in src_cfg.items():
-        if module in dst_cfg and isinstance(src_params, dict) and "key" in src_params:
-            if not isinstance(dst_cfg[module], dict):
-                dst_cfg[module] = {}
+        if not (isinstance(src_params, dict) and "key" in src_params):
+            continue
+        # A value that is not a module (number, text...) is left untouched.
+        if isinstance(dst_cfg.get(module), dict):
             dst_cfg[module]["key"] = src_params["key"]
 
     return dst_cfg
@@ -201,11 +252,7 @@ def main():
         messagebox.showinfo(t("title"), t("cancelled"))
         sys.exit(0)
 
-    # Normalize to list
-    if isinstance(dst_paths, (tuple, list)):
-        dst_paths = list(dst_paths)
-    else:
-        dst_paths = [dst_paths]
+    dst_paths = list(dst_paths)
 
     # Step 3: where to save
     # Strategy:
@@ -218,7 +265,7 @@ def main():
     if ASK_WHERE_TO_SAVE:
         if len(dst_paths) == 1:
             messagebox.showinfo(t("step3_title"), t("step3_msg_file"))
-            default_name = os.path.basename(dst_paths[0])
+            default_name = os.path.basename(output_path(dst_paths[0], "", set()))
             chosen_out_file = filedialog.asksaveasfilename(
                 title=t("json_out_title"),
                 defaultextension=".json",
@@ -237,46 +284,55 @@ def main():
             # If user cancels, we will fallback to "next to each target".
 
     # Processing (load source once)
-    src_cfg = load_json(src_path)
+    try:
+        src_cfg = load_json(src_path)
+    except (OSError, ValueError) as e:
+        messagebox.showerror(t("title"), t("err_load", path=src_path, err=e))
+        sys.exit(1)
+    if not has_binds(src_cfg):
+        # Going on would only erase every bind of the targets.
+        messagebox.showerror(t("title"), t("err_no_bind", path=src_path))
+        sys.exit(1)
+
     generated_paths = []
+    errors = []
+    taken = {path_key(p) for p in [src_path, *dst_paths]}
 
     for dst_path in dst_paths:
-        dst_cfg = load_json(dst_path)
+        try:
+            dst_cfg = load_json(dst_path)
+            if not any(isinstance(dst_cfg.get(m), dict) for m in src_cfg):
+                raise ValueError(t("err_no_common"))
+        except (OSError, ValueError) as e:
+            errors.append(t("err_load", path=dst_path, err=e))
+            continue
+
         updated = apply_binds(src_cfg, dst_cfg)
+        # Without a file or a folder chosen by the user: next to the target, with pattern.
+        out_dir = chosen_out_dir or os.path.dirname(dst_path)
+        out_path = chosen_out_file or output_path(dst_path, out_dir, taken)
 
-        # Determine out_path
-        if not ASK_WHERE_TO_SAVE:
-            # Always save next to the target, with pattern
-            base, _ext = os.path.splitext(os.path.basename(dst_path))
-            out_dir = os.path.dirname(dst_path)
-            out_path = os.path.join(out_dir, OUTPUT_NAME_PATTERN.format(base=base))
-        else:
-            if len(dst_paths) == 1:
-                if chosen_out_file:
-                    out_path = chosen_out_file
-                else:
-                    # Fallback: same folder as the single target, with pattern
-                    base, _ext = os.path.splitext(os.path.basename(dst_path))
-                    out_dir = os.path.dirname(dst_path)
-                    out_path = os.path.join(out_dir, OUTPUT_NAME_PATTERN.format(base=base))
-            else:
-                # Multiple targets
-                base, _ext = os.path.splitext(os.path.basename(dst_path))
-                if chosen_out_dir:
-                    out_dir = chosen_out_dir
-                else:
-                    out_dir = os.path.dirname(dst_path)
-                out_path = os.path.join(out_dir, OUTPUT_NAME_PATTERN.format(base=base))
-
-        save_json(updated, out_path)
+        try:
+            save_json(updated, out_path)
+        except (OSError, ValueError) as e:
+            errors.append(t("err_save", path=out_path, err=e))
+            continue
+        taken.add(path_key(out_path))
         generated_paths.append(out_path)
 
     # Report
-    if len(generated_paths) == 1:
-        messagebox.showinfo(t("done_title"), t("done_msg_single", path=generated_paths[0]))
+    listing = "\n".join(generated_paths)
+    if errors:
+        if generated_paths:
+            text = t("partial_msg", paths=listing, errors="\n".join(errors))
+        else:
+            text = t("failed_msg", errors="\n".join(errors))
+        messagebox.showerror(t("title"), text)
+        sys.exit(1)
+    elif len(generated_paths) == 1:
+        messagebox.showinfo(t("done_title"), t("done_msg_single", path=listing))
     else:
         # Join paths on new lines; message box is simple but readable.
-        listing = "\n".join(generated_paths)
         messagebox.showinfo(t("done_title"), t("done_msg_multi", paths=listing))
 
 
