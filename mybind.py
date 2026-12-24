@@ -100,7 +100,7 @@ TXT = {
         "err_load": "Impossible de charger '{path}':\n{err}",
         "err_save": "Impossible de sauvegarder '{path}':\n{err}",
         "err_not_config": "Ce fichier n'est pas une config Myau (liste de modules attendue).",
-        "err_no_bind": "Le fichier SOURCE ne contient aucun bind : rien n'a été modifié.\n{path}",
+        "err_no_bind": "Le fichier SOURCE ne contient aucun bind :\n{path}",
         "err_no_common": "Aucun module en commun avec la SOURCE.",
         "partial_msg": "Fichiers générés :\n{paths}\n\nFichiers en échec :\n{errors}",
         "failed_msg": "Aucun fichier généré.\n\n{errors}",
@@ -127,7 +127,7 @@ TXT = {
         "err_load": "Cannot load '{path}':\n{err}",
         "err_save": "Cannot save '{path}':\n{err}",
         "err_not_config": "This file is not a Myau config (list of modules expected).",
-        "err_no_bind": "The SOURCE file has no bind: nothing was changed.\n{path}",
+        "err_no_bind": "The SOURCE file has no bind:\n{path}",
         "err_no_common": "No module in common with the SOURCE.",
         "partial_msg": "Generated files:\n{paths}\n\nFailed files:\n{errors}",
         "failed_msg": "No file generated.\n\n{errors}",
@@ -221,6 +221,46 @@ def apply_binds(src_cfg, dst_cfg):
     return dst_cfg
 
 
+def apply_to_files(src_path, dst_paths, out_file=None, out_dir=None):
+    """
+    Apply the binds of the source file to each target file and save the results.
+    Without out_file / out_dir, each result is saved next to its target.
+    Return (generated paths, error messages): a target that fails does not stop the others.
+    """
+    try:
+        src_cfg = load_json(src_path)
+    except (OSError, ValueError) as e:
+        return [], [t("err_load", path=src_path, err=e)]
+    if not has_binds(src_cfg):
+        # Going on would only erase every bind of the targets.
+        return [], [t("err_no_bind", path=src_path)]
+
+    generated_paths = []
+    errors = []
+    taken = {path_key(p) for p in [src_path, *dst_paths]}
+
+    for dst_path in dst_paths:
+        try:
+            dst_cfg = load_json(dst_path)
+            if not any(isinstance(dst_cfg.get(m), dict) for m in src_cfg):
+                raise ValueError(t("err_no_common"))
+        except (OSError, ValueError) as e:
+            errors.append(t("err_load", path=dst_path, err=e))
+            continue
+
+        updated = apply_binds(src_cfg, dst_cfg)
+        out_path = out_file or output_path(dst_path, out_dir or os.path.dirname(dst_path), taken)
+        try:
+            save_json(updated, out_path)
+        except (OSError, ValueError) as e:
+            errors.append(t("err_save", path=out_path, err=e))
+            continue
+        taken.add(path_key(out_path))
+        generated_paths.append(out_path)
+
+    return generated_paths, errors
+
+
 # -------------------------
 # Main GUI flow
 # -------------------------
@@ -283,42 +323,7 @@ def main():
             )
             # If user cancels, we will fallback to "next to each target".
 
-    # Processing (load source once)
-    try:
-        src_cfg = load_json(src_path)
-    except (OSError, ValueError) as e:
-        messagebox.showerror(t("title"), t("err_load", path=src_path, err=e))
-        sys.exit(1)
-    if not has_binds(src_cfg):
-        # Going on would only erase every bind of the targets.
-        messagebox.showerror(t("title"), t("err_no_bind", path=src_path))
-        sys.exit(1)
-
-    generated_paths = []
-    errors = []
-    taken = {path_key(p) for p in [src_path, *dst_paths]}
-
-    for dst_path in dst_paths:
-        try:
-            dst_cfg = load_json(dst_path)
-            if not any(isinstance(dst_cfg.get(m), dict) for m in src_cfg):
-                raise ValueError(t("err_no_common"))
-        except (OSError, ValueError) as e:
-            errors.append(t("err_load", path=dst_path, err=e))
-            continue
-
-        updated = apply_binds(src_cfg, dst_cfg)
-        # Without a file or a folder chosen by the user: next to the target, with pattern.
-        out_dir = chosen_out_dir or os.path.dirname(dst_path)
-        out_path = chosen_out_file or output_path(dst_path, out_dir, taken)
-
-        try:
-            save_json(updated, out_path)
-        except (OSError, ValueError) as e:
-            errors.append(t("err_save", path=out_path, err=e))
-            continue
-        taken.add(path_key(out_path))
-        generated_paths.append(out_path)
+    generated_paths, errors = apply_to_files(src_path, dst_paths, chosen_out_file, chosen_out_dir)
 
     # Report
     listing = "\n".join(generated_paths)
